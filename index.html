@@ -380,7 +380,7 @@
     <button class="btn" id="choose" type="button">Add photos</button>
   </div>
 
-  <p class="hint" id="hint">Pages save one at a time, in the order above, numbered 01, 02, 03… so they stay in order wherever they land. You can also press and hold the preview to save just that one.</p>
+  <p class="hint" id="hint">A batch goes to your phone in one go — choose <b>Save … Images</b> and they all land together, numbered 01, 02, 03… in the order above. Press and hold the preview to save just the page you’re looking at.</p>
 </div>
 
 <input type="file" id="file" accept="image/*" multiple hidden>
@@ -785,11 +785,20 @@
 
   /* ---------- saving ---------- */
 
+  // A tap grants ONE save. navigator.share() spends that activation, so a loop
+  // of shares saves the first page and throws NotAllowedError on every page
+  // after it. A batch therefore goes over in a single share call.
+  var stepping = null;   // { idx } when the platform will only take one file at a time
+
+  function extFor() { return state.fmt === "jpeg" ? "jpg" : "png"; }
+  function mimeFor() { return state.fmt === "jpeg" ? "image/jpeg" : "image/png"; }
+
   function saveLabel() {
     var n = state.items.length;
     if (!n) return "Save image";
+    if (stepping) return "Save page " + (stepping.idx + 1) + " of " + n;
     if (state.sample) return "Save sample image";
-    return n > 1 ? "Save all " + n + ", in order" : "Save image";
+    return n > 1 ? "Save all " + n : "Save image";
   }
 
   // Numbered so the files keep their order wherever they land, whatever sorts them.
@@ -806,27 +815,23 @@
     return n + "-" + base + "." + ext;
   }
 
-  async function saveOne(item, idx, total) {
-    var type = state.fmt === "jpeg" ? "image/jpeg" : "image/png";
-    var ext = state.fmt === "jpeg" ? "jpg" : "png";
+  function encode(item) {
     var r = draw(item, MAX_EXPORT);
-    var blob = await new Promise(function (res) {
-      r.canvas.toBlob(res, type, state.fmt === "jpeg" ? 0.94 : undefined);
+    return new Promise(function (res, rej) {
+      r.canvas.toBlob(function (b) { b ? res(b) : rej(new Error("encode")); },
+        mimeFor(), state.fmt === "jpeg" ? 0.94 : undefined);
     });
-    if (!blob) throw new Error("encode");
-    var name = exportName(item, idx, total, ext);
+  }
 
-    if (downloads) {
-      try { await downloads.save({ filename: name, data: blob }); return "ok"; }
-      catch (err) { if (err && err.code === "declined") return "abort"; }
-    }
+  async function fileFor(item, idx, total) {
+    return new File([await encode(item)], exportName(item, idx, total, extFor()), { type: mimeFor() });
+  }
 
-    var file = new File([blob], name, { type: type });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      try { await navigator.share({ files: [file] }); return "ok"; }
-      catch (err) { if (err && err.name === "AbortError") return "abort"; }
-    }
+  function canShareFiles(files) {
+    return !!(navigator.share && navigator.canShare && navigator.canShare({ files: files }));
+  }
 
+  function anchorSave(blob, name) {
     var url = URL.createObjectURL(blob);
     var a = document.createElement("a");
     a.href = url;
@@ -835,31 +840,93 @@
     a.click();
     a.remove();
     setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-    return "ok";
   }
 
-  saveBtn.addEventListener("click", async function () {
-    var total = state.items.length;
-    if (!total) return;
+  saveBtn.addEventListener("click", function () { runSave(); });
+
+  async function runSave() {
+    var items = state.items.slice(), total = items.length;
+    if (!total || saveBtn.disabled) return;
     saveBtn.disabled = true;
     try {
-      for (var i = 0; i < total; i++) {
-        saveBtn.textContent = total > 1 ? "Saving " + (i + 1) + " of " + total + "…" : "Preparing…";
-        // Sequential on purpose: saving one at a time is what keeps them in order.
-        var r = await saveOne(state.items[i], i, total);
-        if (r === "abort") {
-          toast(i ? "Stopped after " + i + " of " + total : "Nothing saved.");
-          return;
+      if (stepping) return await stepOne(items, total);
+
+      // The Claude app saves through the host, which is not gesture-bound.
+      if (downloads) return await viaDownloads(items, total);
+
+      saveBtn.textContent = total > 1 ? "Preparing " + total + "…" : "Preparing…";
+      var files = [];
+      for (var i = 0; i < total; i++) files.push(await fileFor(items[i], i, total));
+
+      if (canShareFiles(files)) {
+        try {
+          await navigator.share({ files: files });
+          toast(total > 1 ? "Handed over all " + total + ", numbered in order" : "Saved");
+        } catch (err) {
+          if (!err || err.name !== "AbortError") throw err;
         }
+        return;
       }
-      toast(total > 1 ? "Saved " + total + " images, in order" : "Saved");
+
+      // Shares one file but not many: step through, one tap per page. Each tap
+      // is a fresh activation, and the gap between taps keeps them in order.
+      if (total > 1 && canShareFiles([files[0]])) {
+        // This tap is still unspent, so page one goes now; the rest take a tap each.
+        stepping = { idx: 0 };
+        toast("This phone saves one page per tap — tap again for each.");
+        return await stepOne(items, total);
+      }
+
+      // No sharing at all (desktop): plain downloads, which are not gesture-bound.
+      files.forEach(function (f) { anchorSave(f, f.name); });
+      toast(total > 1 ? "Saved " + total + ", numbered in order" : "Saved");
     } catch (err) {
-      toast("Couldn’t build the image — try switching to JPG.");
+      toast("Couldn’t save — try JPG, or fewer pages at once.");
     } finally {
       saveBtn.disabled = false;
       saveBtn.textContent = saveLabel();
     }
-  });
+  }
+
+  async function stepOne(items, total) {
+    var i = stepping.idx;
+    saveBtn.textContent = "Preparing…";
+    var file = await fileFor(items[i], i, total);
+    try {
+      await navigator.share({ files: [file] });
+    } catch (err) {
+      if (err && err.name === "AbortError") {
+        stepping = null;
+        toast(i ? "Stopped after " + i + " of " + total : "Nothing saved.");
+        return;
+      }
+      throw err;
+    }
+    stepping.idx++;
+    if (stepping.idx >= total) {
+      stepping = null;
+      toast("Saved all " + total + ", in order");
+    }
+  }
+
+  async function viaDownloads(items, total) {
+    for (var i = 0; i < total; i++) {
+      saveBtn.textContent = total > 1 ? "Saving " + (i + 1) + " of " + total + "…" : "Preparing…";
+      try {
+        await downloads.save({
+          filename: exportName(items[i], i, total, extFor()),
+          data: await encode(items[i])
+        });
+      } catch (err) {
+        if (err && err.code === "declined") {
+          toast(i ? "Stopped after " + i + " of " + total : "Nothing saved.");
+          return;
+        }
+        throw err;
+      }
+    }
+    toast(total > 1 ? "Saved " + total + ", in order" : "Saved");
+  }
 
   var toastTimer;
   function toast(msg) {

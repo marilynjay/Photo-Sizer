@@ -36,11 +36,15 @@ To use it from a phone, serve the folder over your network
   Web Share sheet (which gives you *Save Image* on iOS and Android), otherwise a
   plain download. On a phone you can also press and hold the preview.
 
-Batches save one page at a time, in list order, rather than all at once. Saving
-sequentially is what actually preserves the order: a camera roll sorts by when
-each image arrived, so a single multi-file share can land them in any order.
-Filenames are numbered (`01-`, `02-`, ...) as a second line of defence for
-anything that sorts by name instead.
+A batch is handed over in a single share call, not a loop. A tap grants one
+save: `navigator.share()` spends that activation, so sharing in a loop saves the
+first page and throws `NotAllowedError` on every page after it. Filenames are
+numbered (`01-`, `02-`, ...) so they keep their order wherever they land.
+
+Where a platform shares one file but refuses several, the button steps through
+instead, a tap per page. Plain downloads are used only when there is no sharing
+at all, never as a fallback from a failed share — on a phone that produces a
+file in Downloads rather than a photo in the camera roll.
 
 Frame, gutter colour, extra gutter and file type apply to every page. *Match
 edges* is the exception and resolves per page, so each one takes its own paper
