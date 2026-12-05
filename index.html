@@ -272,6 +272,47 @@
   }
   .toast.show { opacity: 1; }
 
+  /* ---- page queue ---- */
+  .queue { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .qitem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 2px;
+    padding: 6px 7px;
+  }
+  .qitem.on { border-color: var(--accent); }
+
+  .qpick {
+    appearance: none; background: none; border: 0; padding: 0; margin: 0;
+    font: inherit; color: var(--ink); cursor: pointer; text-align: left;
+    display: flex; align-items: center; gap: 9px; flex: 1 1 auto; min-width: 0;
+  }
+  .qnum {
+    flex: none; width: 18px; text-align: center;
+    font-size: 11.5px; font-weight: 700; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .qitem.on .qnum { color: var(--accent); }
+  .qthumb {
+    flex: none; width: 30px; height: 38px;
+    object-fit: contain; background: var(--stage); border-radius: 1px;
+  }
+  .qmeta { min-width: 0; display: flex; flex-direction: column; }
+  .qname { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .qsize { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .qbtn {
+    appearance: none; flex: none;
+    width: 30px; height: 30px; padding: 0;
+    background: none; border: 1px solid var(--line); border-radius: 2px;
+    color: var(--ink); font-size: 13px; line-height: 1; cursor: pointer;
+  }
+  .qbtn:disabled { opacity: .28; cursor: default; }
+  .qbtn:not(:disabled):hover { border-color: var(--accent); color: var(--accent); }
+
   @media (prefers-reduced-motion: reduce) {
     * { transition-duration: .01ms !important; animation-duration: .01ms !important; }
   }
@@ -291,12 +332,17 @@
     <span class="crop bl"></span><span class="crop br"></span>
     <img id="out" alt="Your comic with gutters added" hidden>
     <button class="drop" id="drop" type="button" hidden>
-      <b>Choose a photo</b>
-      or drop one here
+      <b>Choose your photos</b>
+      or drop them here
     </button>
   </section>
 
   <p class="readout" id="readout"><span class="sample">Sample strip</span><span id="dims">—</span></p>
+
+  <fieldset class="group" id="queueGroup" hidden>
+    <legend>Order <span id="queueNote"></span></legend>
+    <ol class="queue" id="queue"></ol>
+  </fieldset>
 
   <fieldset class="group">
     <legend>Frame</legend>
@@ -331,13 +377,13 @@
 
   <div class="actions">
     <button class="btn primary" id="save" type="button">Save image</button>
-    <button class="btn" id="choose" type="button">Choose a different photo</button>
+    <button class="btn" id="choose" type="button">Add photos</button>
   </div>
 
-  <p class="hint" id="hint">On a phone you can also press and hold the preview to save it straight to your camera roll.</p>
+  <p class="hint" id="hint">Pages save one at a time, in the order above, numbered 01, 02, 03… so they stay in order wherever they land. You can also press and hold the preview to save just that one.</p>
 </div>
 
-<input type="file" id="file" accept="image/*" hidden>
+<input type="file" id="file" accept="image/*" multiple hidden>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
@@ -346,6 +392,7 @@
 
   var MAX_EXPORT = 3000;   // cap the long edge so phones can encode it
   var MAX_PREVIEW = 1400;
+  var THUMB = 96;
 
   var FRAMES = [
     { id: "45",   label: "4:5",    note: "feed",   r: 4 / 5 },
@@ -360,13 +407,16 @@
   var dims = el("dims"), readout = el("readout"), toastEl = el("toast");
   var padEl = el("pad"), padOut = el("padOut"), saveBtn = el("save");
   var customInput = el("custom"), customDot = el("customDot"), matchDot = el("matchDot");
+  var queueEl = el("queue"), queueGroup = el("queueGroup"), queueNote = el("queueNote");
 
+  // items are the ordered queue: index is the export order, top to bottom.
   var state = {
-    img: null,
-    isSample: true,
+    items: [],      // { img, name, edgeColor, thumb }
+    sel: 0,
+    sample: true,
     frame: "45",
+    colorMode: "fixed",   // "fixed" uses state.color, "match" uses each page's own edges
     color: "#FFFFFF",
-    edgeColor: "#FFFFFF",
     pad: 0,
     fmt: "png"
   };
@@ -378,6 +428,13 @@
     window.claude.use("downloads").then(function (d) { downloads = d; }, function () {});
   }
 
+  function current() { return state.items[state.sel] || null; }
+
+  // Match-edges resolves per page, so every page gets its own paper colour.
+  function colorFor(item) {
+    return state.colorMode === "match" ? (item ? item.edgeColor : "#FFFFFF") : state.color;
+  }
+
   /* ---------- chips ---------- */
 
   FRAMES.forEach(function (f) {
@@ -385,25 +442,31 @@
     b.type = "button";
     b.className = "chip";
     b.dataset.frame = f.id;
-    b.innerHTML = "";
     b.appendChild(document.createTextNode(f.label));
-    var s = document.createElement("small");
-    s.textContent = f.note;
-    b.appendChild(s);
+    var sm = document.createElement("small");
+    sm.textContent = f.note;
+    b.appendChild(sm);
     b.addEventListener("click", function () { state.frame = f.id; syncChips(); render(); });
     el("ratios").appendChild(b);
   });
 
   Array.prototype.forEach.call(document.querySelectorAll("#colors [data-color]"), function (b) {
-    b.addEventListener("click", function () { state.color = b.dataset.color; syncChips(); render(); });
+    b.addEventListener("click", function () {
+      state.colorMode = "fixed";
+      state.color = b.dataset.color;
+      syncChips(); render();
+    });
   });
 
-  el("matchBtn").addEventListener("click", function () { state.color = state.edgeColor; syncChips(); render(); });
+  el("matchBtn").addEventListener("click", function () {
+    state.colorMode = "match";
+    syncChips(); render();
+  });
 
   customInput.addEventListener("input", function () {
+    state.colorMode = "fixed";
     state.color = customInput.value.toUpperCase();
-    syncChips();
-    render();
+    syncChips(); render();
   });
 
   Array.prototype.forEach.call(document.querySelectorAll("#formats [data-fmt]"), function (b) {
@@ -423,17 +486,21 @@
     Array.prototype.forEach.call(document.querySelectorAll("[data-fmt]"), function (b) {
       b.setAttribute("aria-pressed", String(b.dataset.fmt === state.fmt));
     });
+
+    var fixed = state.colorMode === "fixed";
     var hit = false;
     Array.prototype.forEach.call(document.querySelectorAll("#colors [data-color]"), function (b) {
-      var on = same(b.dataset.color, state.color);
+      var on = fixed && same(b.dataset.color, state.color);
       if (on) hit = true;
       b.setAttribute("aria-pressed", String(on));
     });
-    var matchOn = !hit && same(state.edgeColor, state.color);
-    el("matchBtn").setAttribute("aria-pressed", String(matchOn));
-    el("pickerChip").setAttribute("aria-pressed", String(!hit && !matchOn));
-    matchDot.style.background = state.edgeColor;
+    el("matchBtn").setAttribute("aria-pressed", String(!fixed));
+    el("pickerChip").setAttribute("aria-pressed", String(fixed && !hit));
+
+    var c = current();
+    matchDot.style.background = c ? c.edgeColor : "#FFFFFF";
     customDot.style.background = customInput.value;
+    saveBtn.textContent = saveLabel();
   }
 
   function same(a, b) { return String(a).toUpperCase() === String(b).toUpperCase(); }
@@ -448,8 +515,8 @@
     return { W: W, H: H };
   }
 
-  function layout(maxLong) {
-    var img = state.img;
+  function layout(item, maxLong) {
+    var img = item.img;
     var fr = frameFor(img.width, img.height);
     var k = Math.min(1, maxLong / Math.max(fr.W, fr.H));
     var W = Math.max(1, Math.round(fr.W * k));
@@ -461,17 +528,17 @@
     return { W: W, H: H, dw: dw, dh: dh, x: Math.round((W - dw) / 2), y: Math.round((H - dh) / 2) };
   }
 
-  function draw(maxLong) {
-    var L = layout(maxLong);
+  function draw(item, maxLong) {
+    var L = layout(item, maxLong);
     var c = document.createElement("canvas");
     c.width = L.W;
     c.height = L.H;
     var ctx = c.getContext("2d");
-    ctx.fillStyle = state.color;
+    ctx.fillStyle = colorFor(item);
     ctx.fillRect(0, 0, L.W, L.H);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(state.img, L.x, L.y, L.dw, L.dh);
+    ctx.drawImage(item.img, L.x, L.y, L.dw, L.dh);
     return { canvas: c, layout: L };
   }
 
@@ -479,14 +546,17 @@
 
   var pending = null;
   function render() {
-    if (!state.img) return;
+    if (!current()) return;
     clearTimeout(pending);
     pending = setTimeout(paint, 90);
   }
 
   function paint() {
-    var r = draw(MAX_PREVIEW);
-    var full = layout(MAX_EXPORT);
+    var item = current();
+    if (!item) return showEmpty();
+
+    var r = draw(item, MAX_PREVIEW);
+    var full = layout(item, MAX_EXPORT);
     r.canvas.toBlob(function (blob) {
       if (!blob) return;
       if (previewURL) URL.revokeObjectURL(previewURL);
@@ -499,42 +569,178 @@
 
     var side = Math.round((full.W - full.dw) / 2);
     var top = Math.round((full.H - full.dh) / 2);
-    var bits = [full.W + " × " + full.H + " px"];
+    var bits = [];
+    if (state.items.length > 1) bits.push("Page " + (state.sel + 1) + " of " + state.items.length);
+    bits.push(full.W + " × " + full.H + " px");
     if (side > 0) bits.push(side + " px each side");
     if (top > 0) bits.push(top + " px top and bottom");
     if (side === 0 && top === 0) bits.push("no gutter needed");
     dims.textContent = bits.join(" · ");
+    readout.querySelector(".sample").hidden = !state.sample;
+    renderQueue();
+    saveBtn.textContent = saveLabel();
   }
 
-  /* ---------- loading images ---------- */
+  function showEmpty() {
+    out.hidden = true;
+    drop.hidden = false;
+    if (previewURL) { URL.revokeObjectURL(previewURL); previewURL = null; }
+    readout.querySelector(".sample").hidden = true;
+    dims.textContent = "Choose photos to begin";
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Save image";
+    renderQueue();
+  }
 
-  function adopt(bitmap, isSample) {
-    state.img = bitmap;
-    state.isSample = !!isSample;
-    state.edgeColor = sampleEdges(bitmap);
-    if (isSample) state.color = "#FFFFFF";
-    readout.querySelector(".sample").hidden = !isSample;
-    saveBtn.disabled = false;
-    saveBtn.textContent = isSample ? "Save sample image" : "Save image";
+  /* ---------- the queue ---------- */
+
+  function renderQueue() {
+    // One page and nothing added yet is just the single-image case: no list needed.
+    var show = !state.sample && state.items.length > 0;
+    queueGroup.hidden = !show;
+    if (!show) { queueEl.textContent = ""; return; }
+
+    queueNote.textContent = state.items.length > 1 ? "— saved top to bottom" : "";
+    queueEl.textContent = "";
+
+    state.items.forEach(function (item, i) {
+      var li = document.createElement("li");
+      li.className = "qitem" + (i === state.sel ? " on" : "");
+
+      var pick = document.createElement("button");
+      pick.type = "button";
+      pick.className = "qpick";
+      pick.setAttribute("aria-current", String(i === state.sel));
+
+      var num = document.createElement("span");
+      num.className = "qnum";
+      num.textContent = String(i + 1);
+
+      var th = document.createElement("img");
+      th.className = "qthumb";
+      th.src = item.thumb;
+      th.alt = "";
+
+      var meta = document.createElement("span");
+      meta.className = "qmeta";
+      var nm = document.createElement("span");
+      nm.className = "qname";
+      nm.textContent = item.name;
+      var sz = document.createElement("span");
+      sz.className = "qsize";
+      sz.textContent = item.img.width + " × " + item.img.height;
+      meta.appendChild(nm); meta.appendChild(sz);
+
+      pick.appendChild(num); pick.appendChild(th); pick.appendChild(meta);
+      pick.addEventListener("click", function () { select(i); });
+      li.appendChild(pick);
+
+      li.appendChild(qbtn("↑", "Move " + item.name + " earlier", i === 0, function () { move(i, -1); }));
+      li.appendChild(qbtn("↓", "Move " + item.name + " later", i === state.items.length - 1, function () { move(i, 1); }));
+      li.appendChild(qbtn("✕", "Remove " + item.name, false, function () { remove(i); }));
+
+      queueEl.appendChild(li);
+    });
+  }
+
+  function qbtn(glyph, label, disabled, fn) {
+    var b = document.createElement("button");
+    b.type = "button";
+    b.className = "qbtn";
+    b.textContent = glyph;
+    b.title = label;
+    b.setAttribute("aria-label", label);
+    b.disabled = !!disabled;
+    b.addEventListener("click", fn);
+    return b;
+  }
+
+  function select(i) {
+    state.sel = i;
     syncChips();
     paint();
   }
 
-  async function loadFile(file) {
-    if (!file || !/^image\//.test(file.type)) {
-      toast("That file isn’t an image — try a JPG, PNG, or HEIC.");
-      return;
-    }
-    try {
-      var bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
-      adopt(bmp, false);
-      toast("Loaded " + bmp.width + " × " + bmp.height);
-    } catch (e) {
-      toast("Couldn’t read that image. Try exporting it as a JPG first.");
-    }
+  function move(i, dir) {
+    var j = i + dir;
+    if (j < 0 || j >= state.items.length) return;
+    var tmp = state.items[i];
+    state.items[i] = state.items[j];
+    state.items[j] = tmp;
+    // Keep the selection on the page that moved, not on the slot it left.
+    if (state.sel === i) state.sel = j;
+    else if (state.sel === j) state.sel = i;
+    paint();
   }
 
-  // Median of the four border rows/columns — usually the comic's own paper color.
+  function remove(i) {
+    state.items.splice(i, 1);
+    if (state.sel >= state.items.length) state.sel = state.items.length - 1;
+    if (state.sel < 0) state.sel = 0;
+    if (!state.items.length) { state.sample = false; showEmpty(); return; }
+    saveBtn.disabled = false;
+    syncChips();
+    paint();
+  }
+
+  /* ---------- loading images ---------- */
+
+  function makeItem(bitmap, name) {
+    return { img: bitmap, name: name, edgeColor: sampleEdges(bitmap), thumb: makeThumb(bitmap) };
+  }
+
+  function makeThumb(img) {
+    var k = Math.min(THUMB / img.width, THUMB / img.height, 1);
+    var c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.width * k));
+    c.height = Math.max(1, Math.round(img.height * k));
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return c.toDataURL("image/png");
+  }
+
+  // Page 2 should land before page 10, which plain string order gets wrong.
+  function natcmp(a, b) {
+    return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+  }
+
+  async function addFiles(list) {
+    var files = Array.prototype.slice.call(list || []).filter(function (f) {
+      return f && /^image\//.test(f.type);
+    });
+    if (!files.length) {
+      toast("Those files aren’t images — try JPG, PNG, or HEIC.");
+      return;
+    }
+    files.sort(function (a, b) { return natcmp(a.name, b.name); });
+
+    if (state.sample) { state.items = []; state.sample = false; }
+    var startedAt = state.items.length;
+    var failed = 0;
+
+    for (var i = 0; i < files.length; i++) {
+      try {
+        var bmp = await createImageBitmap(files[i], { imageOrientation: "from-image" });
+        state.items.push(makeItem(bmp, files[i].name));
+      } catch (e) { failed++; }
+    }
+
+    if (!state.items.length) {
+      showEmpty();
+      toast("Couldn’t read those images. Try exporting them as JPGs first.");
+      return;
+    }
+
+    state.sel = Math.min(startedAt, state.items.length - 1);
+    saveBtn.disabled = false;
+    syncChips();
+    paint();
+
+    var added = state.items.length - startedAt;
+    toast(failed ? "Added " + added + ", skipped " + failed + " that wouldn’t open"
+                 : (added > 1 ? "Added " + added + " pages, in name order" : "Added " + files[0].name));
+  }
+
+  // Median of the four border rows/columns - usually the comic's own paper colour.
   function sampleEdges(img) {
     var n = 64;
     var c = document.createElement("canvas");
@@ -559,7 +765,7 @@
   el("choose").addEventListener("click", function () { fileInput.click(); });
   drop.addEventListener("click", function () { fileInput.click(); });
   fileInput.addEventListener("change", function () {
-    if (fileInput.files && fileInput.files[0]) loadFile(fileInput.files[0]);
+    if (fileInput.files && fileInput.files.length) addFiles(fileInput.files);
     fileInput.value = "";
   });
 
@@ -570,64 +776,88 @@
     stage.addEventListener(t, function (e) { e.preventDefault(); stage.classList.remove("drag"); });
   });
   stage.addEventListener("drop", function (e) {
-    if (e.dataTransfer && e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+    if (e.dataTransfer && e.dataTransfer.files.length) addFiles(e.dataTransfer.files);
   });
   window.addEventListener("paste", function (e) {
-    var items = (e.clipboardData && e.clipboardData.files) || [];
-    if (items[0]) loadFile(items[0]);
+    var files = (e.clipboardData && e.clipboardData.files) || [];
+    if (files.length) addFiles(files);
   });
 
   /* ---------- saving ---------- */
 
+  function saveLabel() {
+    var n = state.items.length;
+    if (!n) return "Save image";
+    if (state.sample) return "Save sample image";
+    return n > 1 ? "Save all " + n + ", in order" : "Save image";
+  }
+
+  // Numbered so the files keep their order wherever they land, whatever sorts them.
+  function exportName(item, idx, total, ext) {
+    var base = String(item.name || "comic")
+      .replace(/\.[^.]+$/, "")
+      .replace(/[^\w\- ]+/g, "")
+      .trim()
+      .replace(/\s+/g, "-") || "comic";
+    if (total < 2) return base + "." + ext;
+    var n = String(idx + 1);
+    var width = Math.max(2, String(total).length);
+    while (n.length < width) n = "0" + n;
+    return n + "-" + base + "." + ext;
+  }
+
+  async function saveOne(item, idx, total) {
+    var type = state.fmt === "jpeg" ? "image/jpeg" : "image/png";
+    var ext = state.fmt === "jpeg" ? "jpg" : "png";
+    var r = draw(item, MAX_EXPORT);
+    var blob = await new Promise(function (res) {
+      r.canvas.toBlob(res, type, state.fmt === "jpeg" ? 0.94 : undefined);
+    });
+    if (!blob) throw new Error("encode");
+    var name = exportName(item, idx, total, ext);
+
+    if (downloads) {
+      try { await downloads.save({ filename: name, data: blob }); return "ok"; }
+      catch (err) { if (err && err.code === "declined") return "abort"; }
+    }
+
+    var file = new File([blob], name, { type: type });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); return "ok"; }
+      catch (err) { if (err && err.name === "AbortError") return "abort"; }
+    }
+
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
+    return "ok";
+  }
+
   saveBtn.addEventListener("click", async function () {
-    if (!state.img) return;
+    var total = state.items.length;
+    if (!total) return;
     saveBtn.disabled = true;
-    var label = saveBtn.textContent;
-    saveBtn.textContent = "Preparing…";
     try {
-      var type = state.fmt === "jpeg" ? "image/jpeg" : "image/png";
-      var ext = state.fmt === "jpeg" ? "jpg" : "png";
-      var r = draw(MAX_EXPORT);
-      var blob = await new Promise(function (res) {
-        r.canvas.toBlob(res, type, state.fmt === "jpeg" ? 0.94 : undefined);
-      });
-      if (!blob) throw new Error("encode");
-      var name = "comic-" + r.layout.W + "x" + r.layout.H + "." + ext;
-
-      if (downloads) {
-        try {
-          await downloads.save({ filename: name, data: blob });
-          toast("Saved " + name);
+      for (var i = 0; i < total; i++) {
+        saveBtn.textContent = total > 1 ? "Saving " + (i + 1) + " of " + total + "…" : "Preparing…";
+        // Sequential on purpose: saving one at a time is what keeps them in order.
+        var r = await saveOne(state.items[i], i, total);
+        if (r === "abort") {
+          toast(i ? "Stopped after " + i + " of " + total : "Nothing saved.");
           return;
-        } catch (err) {
-          if (err && err.code === "declined") return;
         }
       }
-
-      var file = new File([blob], name, { type: type });
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
-        try {
-          await navigator.share({ files: [file] });
-          return;
-        } catch (err) {
-          if (err && err.name === "AbortError") return;
-        }
-      }
-
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement("a");
-      a.href = url;
-      a.download = name;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(function () { URL.revokeObjectURL(url); }, 4000);
-      toast("Saved " + name);
+      toast(total > 1 ? "Saved " + total + " images, in order" : "Saved");
     } catch (err) {
-      toast("Couldn’t build the image — try a smaller photo, or switch to JPG.");
+      toast("Couldn’t build the image — try switching to JPG.");
     } finally {
       saveBtn.disabled = false;
-      saveBtn.textContent = label;
+      saveBtn.textContent = saveLabel();
     }
   });
 
@@ -733,12 +963,17 @@
   syncChips();
 
   createImageBitmap(sampleStrip()).then(function (b) {
-    adopt(b, true);
+    state.items = [makeItem(b, "sample-strip")];
+    state.sample = true;
+    state.sel = 0;
+    state.colorMode = "fixed";
+    state.color = "#FFFFFF";
+    saveBtn.disabled = false;
+    syncChips();
+    paint();
   }, function () {
-    drop.hidden = false;
-    saveBtn.disabled = true;
-    readout.querySelector(".sample").hidden = true;
-    dims.textContent = "Choose a photo to begin";
+    state.sample = false;
+    showEmpty();
   });
 })();
 </script>

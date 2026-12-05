@@ -20,6 +20,9 @@ To use it from a phone, serve the folder over your network
 
 ## What it does
 
+- **Batch, in order** — load as many pages as you like. They arrive sorted by
+  filename using natural order, so `page2` lands before `page10`, and each row
+  can be moved up or down or removed. The list is the export order.
 - **Frame** — 4:5 (feed), 1:1, 9:16 (story), 1.91:1, or Original for a plain
   border. It pads whichever axis needs it, so a too-wide image works too.
 - **Gutter colour** — Black and White as one-tap buttons, a full colour picker,
@@ -32,6 +35,16 @@ To use it from a phone, serve the folder over your network
 - **Save** — uses the platform's file-save path where one exists, otherwise the
   Web Share sheet (which gives you *Save Image* on iOS and Android), otherwise a
   plain download. On a phone you can also press and hold the preview.
+
+Batches save one page at a time, in list order, rather than all at once. Saving
+sequentially is what actually preserves the order: a camera roll sorts by when
+each image arrived, so a single multi-file share can land them in any order.
+Filenames are numbered (`01-`, `02-`, ...) as a second line of defence for
+anything that sorts by name instead.
+
+Frame, gutter colour, extra gutter and file type apply to every page. *Match
+edges* is the exception and resolves per page, so each one takes its own paper
+colour.
 
 Images keep their native resolution, capped at 3000px on the long edge.
 EXIF rotation is honoured. Drag-and-drop and paste both work.
